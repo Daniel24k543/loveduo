@@ -3,6 +3,8 @@ import * as Linking from 'expo-linking';
 import { router } from 'expo-router';
 import { updateProfile } from 'firebase/auth';
 import { collection, getDocs, query, where } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
+import { deleteDoc } from 'firebase/firestore';
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
@@ -18,6 +20,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../firebaseConfig';
 
 export default function ModalScreen() {
+  // Estado para miembros de la sala
+  const [roomMembers, setRoomMembers] = useState<{uid: string, name: string}[]>([]);
   const [userName, setUserName] = useState('');
   const [roomID, setRoomID] = useState<string | null>(null);
   const user = auth.currentUser;
@@ -30,7 +34,29 @@ export default function ModalScreen() {
       const q = query(roomsRef, where('members', 'array-contains', user.uid));
       getDocs(q).then(querySnapshot => {
         if (!querySnapshot.empty) {
-          setRoomID(querySnapshot.docs[0].id); 
+          const roomDoc = querySnapshot.docs[0];
+          setRoomID(roomDoc.id);
+          const data = roomDoc.data();
+          if (data && Array.isArray(data.members)) {
+            // Buscar nombres de los miembros
+            Promise.all(
+              data.members.map(async (uid: string) => {
+                // Buscar usuario en Firebase Auth
+                try {
+                  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=TU_API_KEY`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ localId: [uid] })
+                  });
+                  const json = await res.json();
+                  const name = json.users?.[0]?.displayName || uid;
+                  return { uid, name };
+                } catch {
+                  return { uid, name: uid };
+                }
+              })
+            ).then(setRoomMembers);
+          }
         }
       });
     }
@@ -40,7 +66,30 @@ export default function ModalScreen() {
   const handleUpdateName = () => {
     if (!user || userName.trim() === '') return;
     updateProfile(user, { displayName: userName.trim() })
-      .then(() => Alert.alert('¡Éxito!', 'Tu nombre se ha actualizado.'))
+      .then(async () => {
+        // Actualiza el nombre en el array de miembros de la sala en Firestore
+        if (roomID) {
+          const roomRef = collection(db, 'rooms');
+          const roomDocRef = doc(roomRef, roomID);
+          const roomSnap = await getDocs(roomRef);
+          let members: {uid: string, name: string}[] = [];
+          roomSnap.forEach(roomDoc => {
+            if (roomDoc.id === roomID) {
+              const data = roomDoc.data();
+              if (data && Array.isArray(data.members)) {
+                members = data.members.map((m: any) =>
+                  m.uid === user.uid ? { ...m, name: userName.trim() } : m
+                );
+              }
+            }
+          });
+          if (members.length > 0) {
+            await updateDoc(roomDocRef, { members });
+            setRoomMembers(members);
+          }
+        }
+        Alert.alert('¡Éxito!', 'Tu nombre se ha actualizado.');
+      })
       .catch((error) => Alert.alert('Error', 'No se pudo actualizar tu nombre.'));
   };
 
@@ -49,8 +98,38 @@ export default function ModalScreen() {
   const handleResetAccount = () => {
     Alert.alert(
       '¿Estás seguro?',
-      'Esta acción es permanente y borrará tus datos. (Función no implementada aún).',
-      [{ text: 'Cancelar', style: 'cancel' }, { text: 'Reiniciar', style: 'destructive' }]
+      'Esta acción borrará todos tus dibujos, textos e imágenes de la sala. ¿Deseas continuar?',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Reiniciar', style: 'destructive', onPress: async () => {
+            if (!roomID) return;
+            try {
+              // Eliminar todos los paths (dibujos)
+              const pathsRef = collection(db, 'rooms', roomID, 'paths');
+              const pathsSnap = await getDocs(pathsRef);
+              pathsSnap.forEach(async (docu) => {
+                await deleteDoc(doc(db, 'rooms', roomID, 'paths', docu.id));
+              });
+
+              // Eliminar todos los textos
+              const textsRef = collection(db, 'rooms', roomID, 'texts');
+              const textsSnap = await getDocs(textsRef);
+              textsSnap.forEach(async (docu) => {
+                await deleteDoc(doc(db, 'rooms', roomID, 'texts', docu.id));
+              });
+
+              // Eliminar imagen de fondo
+              const roomDocRef = doc(db, 'rooms', roomID);
+              await updateDoc(roomDocRef, { backgroundImageUrl: null });
+
+              Alert.alert('¡Listo!', 'Todos tus datos han sido borrados.');
+            } catch (err) {
+              Alert.alert('Error', 'No se pudo borrar todo.');
+            }
+          }
+        }
+      ]
     );
   };
   
@@ -105,14 +184,21 @@ export default function ModalScreen() {
         <SettingButton
           icon="people-outline"
           name="Miembros de la sala"
-          onPress={() => alert('Próximamente...')}
+          onPress={() => {
+            if (roomMembers.length === 0) {
+              Alert.alert('Miembros', 'No hay miembros conectados.');
+            } else {
+              Alert.alert('Miembros de la sala', roomMembers.map((m) => {
+                // Si el campo name no es válido, muestra el nombre actual del usuario
+                if (!m.name || typeof m.name !== 'string' || m.name === m.uid) {
+                  return `• ${userName}`;
+                }
+                return `• ${m.name}`;
+              }).join('\n'));
+            }
+          }}
         />
-        <SettingButton
-          iconSet="FontAwesome5" 
-          icon="paw"             
-          name="Mascota"
-          onPress={() => alert('¡Próximamente: Tu mascota!')}
-        />
+
         
         {/* --- ¡BOTÓN ACTUALIZADO! --- */}
         <SettingButton
@@ -136,13 +222,17 @@ export default function ModalScreen() {
           iconSet="FontAwesome5"
           icon="tiktok"
           name="TikTok"
-          onPress={() => handleLinkPress('https://www.tiktok.com/@tu_cuenta')}
+          onPress={() => handleLinkPress('https://www.tiktok.com/@systecode')}
         />
+
         <SettingButton
-          iconSet="FontAwesome5"
-          icon="discord"
-          name="Discord"
-          onPress={() => handleLinkPress('https://discord.gg/tu_servidor')}
+          iconSet="MaterialCommunityIcons"
+          icon="logout"
+          name="Cerrar sesión"
+          onPress={async () => {
+            await auth.signOut();
+            router.replace('/login');
+          }}
         />
 
         {/* Ads (sin cambios) */}

@@ -66,16 +66,26 @@ export default function ParejaModal() {
   const handleCreateRoom = async () => {
     setIsLoading(true);
     try {
-      // Creamos un nuevo documento en la colección 'rooms'
+      console.log('Creando sala en Firestore...');
       const newRoomRef = await addDoc(collection(db, 'rooms'), {
-        members: [user.uid], // Añadimos al creador como primer miembro
+        members: [user.uid],
         createdAt: serverTimestamp(),
       });
-      setRoomID(newRoomRef.id); // Guardamos el nuevo ID de la sala
+      console.log('Sala creada con ID:', newRoomRef.id);
+      // Creamos la pizarra predeterminada en la subcolección 'canvases'
+      const canvasRef = await addDoc(collection(db, 'rooms', newRoomRef.id, 'canvases'), {
+        name: 'Pizarra 1',
+        createdAt: serverTimestamp(),
+        isDefault: true,
+      });
+      console.log('Pizarra predeterminada creada con ID:', canvasRef.id);
+      setRoomID(newRoomRef.id);
       Alert.alert("¡Sala creada!", `Comparte este código con tu pareja: ${newRoomRef.id}`);
+      // Navegamos automáticamente a la pantalla de la pizarra, pasando el roomID
+  router.replace({ pathname: '/(tabs)', params: { roomID: newRoomRef.id } });
     } catch (error) {
-      console.error("Error al crear la sala:", error);
-      Alert.alert("Error", "No se pudo crear la sala.");
+      console.error("Error al crear la sala o la pizarra:", error);
+      Alert.alert("Error", "No se pudo crear la sala o la pizarra.");
     }
     setIsLoading(false);
   };
@@ -160,7 +170,7 @@ export default function ParejaModal() {
           </View>
         )}
 
-        <Text style={styles.title}>Crea pareja</Text>
+        <Text style={styles.title}>Crear sala</Text>
 
         <Text style={styles.label}>O únete con un código</Text>
         <TextInput
@@ -212,7 +222,7 @@ export default function ParejaModal() {
         </View>
       )}
 
-      <Text style={styles.title}>Crea pareja</Text>
+      <Text style={styles.title}>Crear sala</Text>
 
       <Text style={styles.label}>Tu código de sala:</Text>
       <Text style={styles.code}>{roomID}</Text>

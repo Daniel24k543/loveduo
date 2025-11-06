@@ -1,7 +1,8 @@
 import { FontAwesome, Ionicons, MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
-import { TextInput, Keyboard, Animated, PanResponder, TouchableWithoutFeedback } from 'react-native';
+import { TextInput, Keyboard, Animated, PanResponder, TouchableWithoutFeedback, ScrollView } from 'react-native';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import Slider from '@react-native-community/slider';
 import {
   Alert,
@@ -16,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { Path, Svg } from 'react-native-svg';
+import WheelColorPicker from 'react-native-wheel-color-picker';
 
 // --- Importaciones de Firebase (¡con más funciones!) ---
 import {
@@ -47,8 +49,106 @@ const COLORS = [
 ];
 
 export default function TabHomeScreen() {
+  // ...existing code...
+  // Recibe el parámetro roomID desde la navegación
+  const params = useLocalSearchParams();
+  const roomID = typeof params.roomID === 'string' ? params.roomID : null;
+  // LOG para ver el roomID recibido
+  useEffect(() => {
+    console.log('Pantalla de pizarras - roomID recibido:', roomID);
+  }, [roomID]);
+  // Estado para mostrar el modal de colores
+  const [showColorModal, setShowColorModal] = useState(false);
+  const [showWheelPicker, setShowWheelPicker] = useState(false);
+  const [customColor, setCustomColor] = useState<string>('');
   // --- Estados para textos múltiples ---
   const [inputText, setInputText] = useState('');
+  // Estados para pizarras
+  const [canvases, setCanvases] = useState<any[]>([]); // [{id, name}]
+  const [selectedCanvas, setSelectedCanvas] = useState<string>('');
+  // Escuchar pizarras
+  useEffect(() => {
+    if (!roomID) return;
+    const canvasesRef = collection(db, 'rooms', roomID, 'canvases');
+    let unsub: (() => void) | undefined;
+
+    const createDefaultCanvas = async () => {
+      try {
+        const snapshot = await getDocs(canvasesRef);
+        if (snapshot.empty) {
+          const firstCanvas = await addDoc(canvasesRef, {
+            name: 'Pizarra 1',
+            createdAt: serverTimestamp(),
+          });
+          setSelectedCanvas(firstCanvas.id);
+        }
+      } catch (err) {
+        Alert.alert('Error', 'No se pudo crear la pizarra predeterminada. Verifica tu conexión o permisos.');
+      }
+    };
+
+    createDefaultCanvas();
+    unsub = onSnapshot(canvasesRef, async (snap) => {
+      const newCanvases: any[] = [];
+      snap.forEach(doc => {
+        const data = doc.data();
+        newCanvases.push({ id: doc.id, name: data.name, isDefault: !!data.isDefault });
+      });
+      console.log('Pizarras encontradas en Firestore:', newCanvases);
+      setCanvases(newCanvases);
+      if (newCanvases.length === 0) {
+        await createDefaultCanvas();
+      } else if (!selectedCanvas) {
+        setSelectedCanvas(newCanvases[0].id);
+      }
+    });
+    return () => { if (unsub) unsub(); };
+  }, [roomID]);
+
+  // Crear nueva pizarra
+  const handleAddCanvas = async () => {
+    if (!roomID || canvases.length >= 5) return;
+    const canvasesRef = collection(db, 'rooms', roomID, 'canvases');
+    const newCanvas = await addDoc(canvasesRef, {
+      name: `Pizarra ${canvases.length + 1}`,
+      createdAt: serverTimestamp(),
+    });
+    setSelectedCanvas(newCanvas.id);
+  };
+
+  // Eliminar pizarra
+  const handleDeleteCanvas = async (canvasId: string) => {
+    if (!roomID) return;
+    const canvas = canvases.find(c => c.id === canvasId);
+    if (canvas?.isDefault) {
+      Alert.alert('No permitido', 'No puedes eliminar la pizarra predeterminada.');
+      return;
+    }
+    // Elimina la pizarra y sus subcolecciones (paths/texts)
+    const canvasRef = doc(db, 'rooms', roomID, 'canvases', canvasId);
+    // Eliminar paths
+    const pathsRef = collection(db, 'rooms', roomID, 'canvases', canvasId, 'paths');
+    const pathsSnap = await getDocs(pathsRef);
+    const batch = writeBatch(db);
+    pathsSnap.forEach(docu => batch.delete(docu.ref));
+    // Eliminar texts
+    const textsRef = collection(db, 'rooms', roomID, 'canvases', canvasId, 'texts');
+    const textsSnap = await getDocs(textsRef);
+    textsSnap.forEach(docu => batch.delete(docu.ref));
+    // Eliminar la pizarra
+    batch.delete(canvasRef);
+    await batch.commit();
+    // Selecciona otra pizarra si la actual fue eliminada
+    setCanvases(prev => prev.filter(c => c.id !== canvasId));
+    if (selectedCanvas === canvasId && canvases.length > 1) {
+      const nextCanvas = canvases.find(c => c.id !== canvasId);
+      setSelectedCanvas(nextCanvas ? nextCanvas.id : '');
+    } else if (canvases.length === 1) {
+      setSelectedCanvas('');
+    }
+  };
+  // --- Estados para textos múltiples ---
+  // (Declaraciones ya están al inicio del componente)
   type CanvasText = {
     id: string;
     text: string;
@@ -58,19 +158,39 @@ export default function TabHomeScreen() {
     selected: boolean;
   };
   const [canvasTexts, setCanvasTexts] = useState<CanvasText[]>([]);
+  // Sincronización de textos en Firestore
+  useEffect(() => {
+    if (!roomID || !selectedCanvas) return;
+    const textsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'texts');
+    const unsubscribeTexts = onSnapshot(textsRef, (snapshot) => {
+      const newTexts: CanvasText[] = [];
+      snapshot.forEach((doc) => {
+        const data = doc.data();
+        newTexts.push({
+          id: doc.id,
+          text: data.text,
+          fontSize: data.fontSize,
+          x: new Animated.Value(data.x || 0),
+          y: new Animated.Value(data.y || 0),
+          selected: false,
+        });
+      });
+      setCanvasTexts(newTexts);
+    });
+    return () => unsubscribeTexts();
+  }, [roomID, selectedCanvas]);
 
   // Añadir texto al canvas
-  const handleAddTextToCanvas = () => {
-    if (inputText.trim() === '') return;
-    const newText: CanvasText = {
-      id: Math.random().toString(36).substr(2, 9),
+  const handleAddTextToCanvas = async () => {
+    if (inputText.trim() === '' || !roomID || !selectedCanvas) return;
+    const textsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'texts');
+    await addDoc(textsRef, {
       text: inputText,
       fontSize: 24,
-      x: new Animated.Value(0),
-      y: new Animated.Value(0),
-      selected: false,
-    };
-    setCanvasTexts(prev => [...prev, newText]);
+      x: 0,
+      y: 0,
+      createdAt: serverTimestamp(),
+    });
     setInputText('');
     Keyboard.dismiss();
   };
@@ -86,13 +206,20 @@ export default function TabHomeScreen() {
   };
 
   // Eliminar texto
-  const handleDeleteText = (id: string) => {
-    setCanvasTexts(prev => prev.filter(t => t.id !== id));
+  const handleDeleteText = async (id: string) => {
+    if (!roomID) return;
+    const textRef = doc(db, 'rooms', roomID, 'texts', id);
+    await deleteDoc(textRef);
   };
 
   // Cambiar tamaño de texto
-  const handleChangeFontSize = (id: string, delta: number) => {
-    setCanvasTexts(prev => prev.map(t => t.id === id ? { ...t, fontSize: Math.max(12, Math.min(64, t.fontSize + delta)) } : t));
+  const handleChangeFontSize = async (id: string, delta: number) => {
+    if (!roomID) return;
+    const textRef = doc(db, 'rooms', roomID, 'texts', id);
+    const textObj = canvasTexts.find(t => t.id === id);
+    if (!textObj) return;
+    const newSize = Math.max(12, Math.min(64, textObj.fontSize + delta));
+    await updateDoc(textRef, { fontSize: newSize });
   };
 
   // PanResponder para cada texto
@@ -111,11 +238,20 @@ export default function TabHomeScreen() {
         textObj.x.setValue(gestureState.dx);
         textObj.y.setValue(gestureState.dy);
       },
-      onPanResponderRelease: (evt, gestureState) => {
+      onPanResponderRelease: async (evt, gestureState) => {
         lastX += gestureState.dx;
         lastY += gestureState.dy;
         textObj.x.flattenOffset();
         textObj.y.flattenOffset();
+        // Actualiza la posición en Firestore
+        // roomID debe estar declarado antes de este uso
+        if (roomID) {
+          const textRef = doc(db, 'rooms', roomID, 'texts', textObj.id);
+          await updateDoc(textRef, {
+            x: lastX,
+            y: lastY,
+          });
+        }
       },
     });
   };
@@ -126,7 +262,6 @@ export default function TabHomeScreen() {
   const [currentPath, setCurrentPath] = useState<PathPoint[]>([]); 
   const [selectedColor, setSelectedColor] = useState<string>(COLORS[0]);
   const [backgroundImage, setBackgroundImage] = useState<string | undefined>(undefined); 
-  const [roomID, setRoomID] = useState<string | null>(null); 
   const [lineWidth, setLineWidth] = useState<number>(4); // Estado para el grosor
   const user = auth.currentUser; 
 
@@ -141,46 +276,36 @@ export default function TabHomeScreen() {
   };
 
   // --- Conectar y Escuchar la Sala (sin cambios) ---
+
+  // Sincronizar trazos SOLO de la pizarra seleccionada
   useEffect(() => {
-    if (!user) return; 
-    const roomsRef = collection(db, 'rooms');
-    const q = query(roomsRef, where('members', 'array-contains', user.uid));
-    getDocs(q).then(querySnapshot => {
-      if (!querySnapshot.empty) {
-        const roomDoc = querySnapshot.docs[0];
-        const currentRoomID = roomDoc.id;
-        setRoomID(currentRoomID); 
-
-        const roomDocRef = doc(db, 'rooms', currentRoomID);
-        const unsubscribeRoom = onSnapshot(roomDocRef, (doc) => {
-          const data = doc.data();
-          if (data && data.backgroundImageUrl) {
-            setBackgroundImage(data.backgroundImageUrl);
-          } else {
-            setBackgroundImage(undefined);
-          }
-        });
-
-        const pathsRef = collection(db, 'rooms', currentRoomID, 'paths');
-        const qPaths = query(pathsRef, orderBy('createdAt', 'asc')); 
-        const unsubscribePaths = onSnapshot(qPaths, (snapshot) => {
-          const newPaths: DrawPath[] = [];
-          snapshot.forEach((doc) => {
-            const data = doc.data();
-            newPaths.push({ path: data.path, color: data.color, width: data.width ?? 4 });
-          });
-          setPaths(newPaths); 
-        });
-
-        return () => {
-          unsubscribeRoom();
-          unsubscribePaths();
-        };
+    if (!roomID || !selectedCanvas) return;
+    // Escuchar fondo de la pizarra seleccionada
+    const canvasDocRef = doc(db, 'rooms', roomID, 'canvases', selectedCanvas);
+    const unsubscribeCanvas = onSnapshot(canvasDocRef, (docu) => {
+      const data = docu.data();
+      if (data && data.backgroundImageUrl) {
+        setBackgroundImage(data.backgroundImageUrl);
       } else {
-        console.log("No se encontró sala. ¡Crea o únete a una!");
+        setBackgroundImage(undefined);
       }
     });
-  }, [user]); 
+    // Escuchar trazos de la pizarra seleccionada
+    const pathsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'paths');
+    const qPaths = query(pathsRef, orderBy('createdAt', 'asc'));
+    const unsubscribePaths = onSnapshot(qPaths, (snapshot) => {
+      const newPaths: DrawPath[] = [];
+      snapshot.forEach((doc) => {
+        const data = doc.data();
+        newPaths.push({ path: data.path, color: data.color, width: data.width ?? 4 });
+      });
+      setPaths(newPaths);
+    });
+    return () => {
+      unsubscribeCanvas();
+      unsubscribePaths();
+    };
+  }, [roomID, selectedCanvas]);
 
 
   // --- Lógica de Dibujo (sin cambios) ---
@@ -191,8 +316,8 @@ export default function TabHomeScreen() {
 
   const onHandlerStateChange = (event: any) => {
     if (event.nativeEvent.oldState === State.ACTIVE) {
-      if (roomID && currentPath.length > 0) {
-        const pathsRef = collection(db, 'rooms', roomID, 'paths');
+      if (roomID && selectedCanvas && currentPath.length > 0) {
+        const pathsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'paths');
         addDoc(pathsRef, {
           path: currentPath,
           color: selectedColor,
@@ -208,12 +333,9 @@ export default function TabHomeScreen() {
   
   // Borrar todo (sin cambios)
   const handleClear = async () => {
-    if (!roomID) return;
-    const roomDocRef = doc(db, 'rooms', roomID);
-    await updateDoc(roomDocRef, {
-      backgroundImageUrl: null 
-    });
-    const pathsRef = collection(db, 'rooms', roomID, 'paths');
+    if (!roomID || !selectedCanvas) return;
+    // Limpiar solo la pizarra activa
+    const pathsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'paths');
     const q = query(pathsRef);
     const snapshot = await getDocs(q);
     const batch = writeBatch(db);
@@ -225,77 +347,89 @@ export default function TabHomeScreen() {
 
   // --- ¡CAMBIO AQUÍ! "Deshacer" Sincronizado ---
   const handleUndo = async () => {
-    if (!roomID) return;
-
-    // 1. Referencia a los trazos de la sala
-    const pathsRef = collection(db, 'rooms', roomID, 'paths');
-    
-    // 2. Busca el ÚLTIMO trazo (ordenado por fecha, trae solo 1)
+    if (!roomID || !selectedCanvas) return;
+    // Deshacer solo en la pizarra activa
+    const pathsRef = collection(db, 'rooms', roomID, 'canvases', selectedCanvas, 'paths');
     const q = query(pathsRef, orderBy('createdAt', 'desc'), limit(1));
-    
     try {
       const snapshot = await getDocs(q);
       if (!snapshot.empty) {
-        // 3. ¡Encontrado! Obtiene la ID del documento
         const lastDocId = snapshot.docs[0].id;
-        
-        // 4. Borra ese documento de Firebase
-        await deleteDoc(doc(db, 'rooms', roomID, 'paths', lastDocId));
-        
-        // ¡El oyente 'onSnapshot' se encargará de actualizar la pantalla!
+        await deleteDoc(doc(db, 'rooms', roomID, 'canvases', selectedCanvas, 'paths', lastDocId));
       }
     } catch (error) {
       console.error("Error al deshacer:", error);
     }
   };
 
-  // Nueva función: elegir imagen local y ponerla como fondo (sin subir a Firebase)
+  // Nueva función: elegir imagen local, subirla a Firebase Storage y sincronizar el fondo SOLO de la pizarra activa
   const handleImageUpload = async () => {
+    if (!roomID || !selectedCanvas) return;
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (permission.granted === false) {
+    if (!permission.granted) {
       alert('¡Necesitas dar permisos para elegir fotos!');
       return;
     }
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: 'images',
       allowsEditing: true,
       quality: 0.8,
     });
-    if (result.canceled) return;
+    if (result.canceled || !result.assets || !result.assets[0]?.uri) return;
     const uri = result.assets[0].uri;
-    setBackgroundImage(uri); // Solo se pone como fondo local
+    try {
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      if (!blob || blob.size === 0) {
+        alert('No se pudo obtener la imagen.');
+        return;
+      }
+      const storageRef = ref(storage, `rooms/${roomID}/canvases/${selectedCanvas}/background_${Date.now()}.jpg`);
+      const uploadTask = uploadBytesResumable(storageRef, blob);
+      uploadTask.then(async () => {
+        const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
+        const canvasDocRef = doc(db, 'rooms', roomID, 'canvases', selectedCanvas);
+        await updateDoc(canvasDocRef, {
+          backgroundImageUrl: downloadURL
+        });
+      }).catch((err) => {
+        alert('Error al subir la imagen: ' + err.message);
+      });
+    } catch (err) {
+      alert('Error al procesar la imagen: ' + ((err as any)?.message || err));
+    }
   };
 
   // --- Renderizado (sin cambios) ---
   return (
   <SafeAreaView style={styles.container}>
+    {/* Mensaje visual de diagnóstico */}
+    {roomID === null && (
+      <View style={{ padding: 20, alignItems: 'center' }}>
+        <Text style={{ color: 'red', fontWeight: 'bold', fontSize: 18 }}>
+          Por favor crea o unete a una sala para poder usar la pizarra.
+        </Text>
+      </View>
+    )}
+    {roomID && canvases.length === 0 && (
+      <View style={{ padding: 20, alignItems: 'center' }}>
+        <Text style={{ color: 'orange', fontWeight: 'bold', fontSize: 18 }}>
+          No hay pizarras en la sala. Esperando inicialización...
+        </Text>
+      </View>
+    )}
       {/* 1. BARRA SUPERIOR */}
       <View style={styles.topBar}>
         <TouchableOpacity style={styles.createRoomButton} onPress={() => router.push('/pareja')}>
           <Ionicons name="add" size={20} color="white" />
-          <Text style={styles.createRoomText}>Crea pareja</Text>
+          <Text style={styles.createRoomText}>Crear sala</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => router.push('/modal')}>
           <Ionicons name="settings-outline" size={24} color="#333" />
         </TouchableOpacity>
       </View>
 
-      {/* 2. PALETA DE COLORES */}
-      <View style={styles.paletteContainer}>
-        {COLORS.map((color) => (
-          <TouchableOpacity
-            key={color}
-            style={[
-              styles.colorCircle,
-              { backgroundColor: color },
-              selectedColor === color && styles.selectedColor,
-            ]}
-            onPress={() => setSelectedColor(color)}
-          />
-        ))}
-      </View>
-
-      {/* 3. BARRA DE HERRAMIENTAS */}
+      {/* 3. BARRA DE HERRAMIENTAS UNIFICADA */}
       <View style={styles.toolbar}>
         <TouchableOpacity onPress={handleClear} style={styles.toolButton}>
           <MaterialIcons name="close" size={24} color="#333" />
@@ -312,6 +446,182 @@ export default function TabHomeScreen() {
         <TouchableOpacity style={styles.toolButton}>
           <MaterialIcons name="redo" size={24} color="#CCC" />
         </TouchableOpacity>
+        <TouchableOpacity style={styles.toolButton} onPress={() => setShowColorModal(true)}>
+          <MaterialIcons name="palette" size={24} color={selectedColor} />
+        </TouchableOpacity>
+      </View>
+      {/* Modal de colores */}
+      {showColorModal && (
+        <View style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(0,0,0,0.3)',
+          justifyContent: 'center',
+          alignItems: 'center',
+          zIndex: 100,
+        }}>
+          <View style={{ backgroundColor: '#FFF', borderRadius: 18, padding: 24, minWidth: 280 }}>
+            <Text style={{ fontWeight: 'bold', fontSize: 18, marginBottom: 12, textAlign: 'center' }}>Elige un color</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginBottom: 16 }}>
+              {COLORS.map((color) => (
+                <TouchableOpacity
+                  key={color}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 18,
+                    backgroundColor: color,
+                    margin: 6,
+                    borderWidth: selectedColor === color ? 3 : 1,
+                    borderColor: selectedColor === color ? '#FF3B30' : '#EEE',
+                  }}
+                  onPress={() => { setSelectedColor(color); setShowColorModal(false); }}
+                />
+              ))}
+            </View>
+            <TouchableOpacity
+              style={{ backgroundColor: '#007AFF', borderRadius: 12, padding: 10, marginBottom: 10 }}
+              onPress={() => setShowWheelPicker(true)}
+            >
+              <Text style={{ color: '#FFF', fontWeight: 'bold', textAlign: 'center' }}>Paleta personalizada</Text>
+            </TouchableOpacity>
+            {/* Input tipo color personalizado (manual) */}
+            <View style={{ alignItems: 'center', marginBottom: 10 }}>
+              <Text style={{ marginBottom: 6 }}>Color personalizado:</Text>
+              <TextInput
+                style={{ width: 100, height: 36, borderWidth: 1, borderColor: '#CCC', borderRadius: 8, textAlign: 'center', marginBottom: 6 }}
+                value={customColor}
+                onChangeText={setCustomColor}
+                placeholder="#RRGGBB"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <TouchableOpacity
+                style={{ backgroundColor: customColor || '#CCC', borderRadius: 18, width: 36, height: 36, marginTop: 4, borderWidth: 2, borderColor: '#007AFF' }}
+                onPress={() => { if (customColor) { setSelectedColor(customColor); setShowColorModal(false); } }}
+              />
+            </View>
+            <TouchableOpacity
+              style={{ backgroundColor: '#FF3B30', borderRadius: 12, padding: 10, marginTop: 6 }}
+              onPress={() => setShowColorModal(false)}
+            >
+              <Text style={{ color: '#FFF', fontWeight: 'bold', textAlign: 'center' }}>Cerrar</Text>
+            </TouchableOpacity>
+            {/* Modal WheelColorPicker */}
+            {showWheelPicker && (
+              <View style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: 'rgba(0,0,0,0.3)',
+                justifyContent: 'center',
+                alignItems: 'center',
+                zIndex: 200,
+              }}>
+                <View style={{ backgroundColor: '#FFF', borderRadius: 18, padding: 24, minWidth: 280, alignItems: 'center' }}>
+                  <Text style={{ fontWeight: 'bold', fontSize: 18, marginBottom: 12, textAlign: 'center' }}>Elige cualquier color</Text>
+                  <WheelColorPicker
+                    color={customColor || '#FF3B30'}
+                    onColorChange={setCustomColor}
+                    sliderSize={32}
+                  />
+                  <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 18 }}>
+                    <TouchableOpacity
+                      style={{ backgroundColor: customColor || '#CCC', borderRadius: 16, width: 48, height: 48, marginHorizontal: 8, borderWidth: 2, borderColor: '#007AFF', justifyContent: 'center', alignItems: 'center' }}
+                      onPress={() => { if (customColor) { setSelectedColor(customColor); setShowWheelPicker(false); setShowColorModal(false); } }}
+                    >
+                      <MaterialIcons name="check" size={28} color="#FFF" />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ backgroundColor: '#FF3B30', borderRadius: 16, width: 48, height: 48, marginHorizontal: 8, justifyContent: 'center', alignItems: 'center' }}
+                      onPress={() => setShowWheelPicker(false)}
+                    >
+                      <MaterialIcons name="close" size={28} color="#FFF" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ...la barra de herramientas unificada ya está arriba... */}
+      {/* 3.1. Selector de pizarras y botón agregar con scroll horizontal y diseño mejorado */}
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 8 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 4 }}>
+          {canvases.map((canvas, idx) => {
+            const isSelected = selectedCanvas === canvas.id;
+            const isFirst = idx === 0;
+            return (
+              <View key={canvas.id} style={{ flexDirection: 'row', alignItems: 'center', marginRight: 6 }}>
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    backgroundColor: '#FFF',
+                    borderRadius: 14,
+                    borderWidth: isSelected ? 2 : 1,
+                    borderColor: isSelected ? '#FF3B30' : '#DDD',
+                    shadowColor: isSelected ? '#FF3B30' : '#B0B0B0',
+                    shadowOffset: { width: 0, height: 2 },
+                    shadowOpacity: isSelected ? 0.15 : 0.08,
+                    shadowRadius: isSelected ? 4 : 2,
+                    elevation: isSelected ? 3 : 1,
+                    paddingVertical: isSelected ? 6 : 4,
+                    paddingHorizontal: isSelected ? 12 : 8,
+                    minWidth: 60,
+                  }}
+                  onPress={() => setSelectedCanvas(canvas.id)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={{
+                    color: isSelected ? '#FF3B30' : '#333',
+                    fontWeight: 'bold',
+                    fontSize: isSelected ? 15 : 12,
+                    marginRight: 6,
+                    flexShrink: 1,
+                  }}>{canvas.name}</Text>
+                  {/* Botón borrar pizarra, deshabilitado si es la primera */}
+                  <TouchableOpacity
+                    onPress={() => !isFirst && handleDeleteCanvas(canvas.id)}
+                    style={{ marginLeft: 2, padding: 2, opacity: isFirst ? 0.3 : 1 }}
+                    disabled={isFirst}
+                  >
+                    <MaterialIcons name="delete" size={18} color={isSelected ? '#FF3B30' : '#AAA'} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              </View>
+            );
+          })}
+          <TouchableOpacity
+            style={{
+              paddingVertical: 5,
+              paddingHorizontal: 10,
+              backgroundColor: '#FFF',
+              borderRadius: 14,
+              borderWidth: 2,
+              borderColor: '#007AFF',
+              marginHorizontal: 4,
+              opacity: canvases.length >= 5 ? 0.5 : 1,
+              shadowColor: '#007AFF',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.10,
+              shadowRadius: 2,
+              elevation: 1,
+            }}
+            onPress={handleAddCanvas}
+            disabled={canvases.length >= 5}
+            activeOpacity={0.85}
+          >
+            <Text style={{ color: '#007AFF', fontWeight: 'bold', fontSize: 13 }}>+ Pizarra</Text>
+          </TouchableOpacity>
+        </ScrollView>
       </View>
 
       {/* 4. LIENZO */}
