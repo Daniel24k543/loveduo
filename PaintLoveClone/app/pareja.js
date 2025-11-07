@@ -1,15 +1,17 @@
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import {
-    addDoc,
-    arrayUnion,
-    collection,
-    doc,
-    getDocs,
-    query,
-    serverTimestamp,
-    updateDoc,
-    where,
+  addDoc,
+  arrayUnion,
+  arrayRemove,
+  collection,
+  doc,
+  getDocs,
+  getDoc,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
 } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import Slider from '@react-native-community/slider';
@@ -26,6 +28,7 @@ import {
 } from 'react-native';
 
 import { auth, db } from '../firebaseConfig'; // <--- Importamos Auth y DB
+// import { AdMobBanner } from 'expo-ads-admob';
 
 export default function ParejaModal() {
   const [isLoading, setIsLoading] = useState(true);
@@ -44,18 +47,18 @@ export default function ParejaModal() {
       router.back(); // Si no hay usuario, cerramos el modal
       return;
     }
-    
     // Guardamos un nombre (si es anónimo, usamos un placeholder)
     setUserName(user.displayName || 'Tu pareja');
-
     // Buscamos en Firestore una sala donde este usuario sea miembro
     const roomsRef = collection(db, 'rooms');
-    const q = query(roomsRef, where('members', 'array-contains', user.uid));
-    
-    getDocs(q).then(querySnapshot => {
-      if (!querySnapshot.empty) {
+    getDocs(roomsRef).then(querySnapshot => {
+      const userRooms = querySnapshot.docs.filter(doc => {
+        const data = doc.data();
+        return Array.isArray(data.members) && data.members.some(m => m.uid === user.uid);
+      });
+      if (userRooms.length > 0) {
         // ¡Encontrado! El usuario ya está en una sala
-        const roomDoc = querySnapshot.docs[0];
+        const roomDoc = userRooms[0];
         setRoomID(roomDoc.id); // Guardamos el ID de la sala
       }
       setIsLoading(false);
@@ -68,7 +71,7 @@ export default function ParejaModal() {
     try {
       console.log('Creando sala en Firestore...');
       const newRoomRef = await addDoc(collection(db, 'rooms'), {
-        members: [user.uid],
+        members: [{ uid: user.uid, name: user.displayName || 'Tu pareja' }],
         createdAt: serverTimestamp(),
       });
       console.log('Sala creada con ID:', newRoomRef.id);
@@ -99,15 +102,30 @@ export default function ParejaModal() {
     setIsLoading(true);
     try {
       const roomRef = doc(db, 'rooms', joinInputCode.trim());
-      
-      // Añadimos al usuario actual al array 'members' de la sala
-      await updateDoc(roomRef, {
-        members: arrayUnion(user.uid)
-      });
-      
-      setRoomID(joinInputCode.trim()); // Guardamos el ID de la sala a la que nos unimos
+      const roomSnap = await getDoc(roomRef);
+      if (!roomSnap.exists()) {
+        Alert.alert("Error", "No se encontró la sala. Verifica el código.");
+        setIsLoading(false);
+        return;
+      }
+      // Validación: data puede ser undefined
+      const data = roomSnap.data();
+      if (!data || !Array.isArray(data.members)) {
+        Alert.alert("Error", "La sala no tiene miembros válidos.");
+        setIsLoading(false);
+        return;
+      }
+      let members = [...data.members];
+      const idx = members.findIndex(m => m.uid === user.uid);
+      if (idx >= 0) {
+        members[idx].name = user.displayName || 'Tu pareja';
+      } else {
+        members.push({ uid: user.uid, name: user.displayName || 'Tu pareja' });
+      }
+      await updateDoc(roomRef, { members });
+      setRoomID(joinInputCode.trim());
       Alert.alert("¡Éxito!", "Te has unido a la sala.");
-      router.back(); // Cerramos el modal
+      router.replace({ pathname: '/(tabs)', params: { roomID: joinInputCode.trim() } });
     } catch (error) {
       console.error("Error al unirse a la sala:", error);
       Alert.alert("Error", "No se encontró la sala o hubo un error.");
@@ -195,6 +213,22 @@ export default function ParejaModal() {
   }
 
   // Si el usuario YA está en una sala, mostramos su código e info
+  // Función para salir de la sala
+  const handleLeaveRoom = async () => {
+    if (!roomID || !user) return;
+    try {
+      const roomRef = doc(db, 'rooms', roomID);
+      await updateDoc(roomRef, {
+        members: arrayRemove(user.uid)
+      });
+  setRoomID(null);
+  Alert.alert('Has salido de la sala');
+  // No navegamos, solo limpiamos el estado para mostrar la pantalla de crear/unirse
+    } catch (_error) {
+      Alert.alert('Error', 'No se pudo salir de la sala.');
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
@@ -239,6 +273,11 @@ export default function ParejaModal() {
         </TouchableOpacity>
       </View>
 
+      {/* Botón para salir de la sala */}
+      <TouchableOpacity style={[styles.button, { backgroundColor: '#888' }]} onPress={handleLeaveRoom}>
+        <Text style={styles.buttonText}>Salir de la sala</Text>
+      </TouchableOpacity>
+
       {/* Nueva opción para ingresar el código de sala de la otra persona */}
       <Text style={styles.label}>¿Tienes el código de sala de otra persona?</Text>
       <TextInput
@@ -252,6 +291,20 @@ export default function ParejaModal() {
       <TouchableOpacity style={styles.button} onPress={handleJoinRoom}>
         <Text style={styles.buttonText}>Unirse</Text>
       </TouchableOpacity>
+
+      {/* Banner de AdMob al final (desactivado temporalmente) */}
+      {false && (
+        <View style={{marginTop: 20}}>
+          {/*
+          <AdMobBanner
+            bannerSize="smartBannerPortrait"
+            adUnitID="ca-app-pub-6887015448861752/3026828056"
+            servePersonalizedAds
+            onDidFailToReceiveAdWithError={error => console.log(error)}
+          />
+          */}
+        </View>
+      )}
     </SafeAreaView>
   );
 }

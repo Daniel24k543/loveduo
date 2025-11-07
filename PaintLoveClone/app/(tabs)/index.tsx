@@ -18,6 +18,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { Path, Svg } from 'react-native-svg';
 import WheelColorPicker from 'react-native-wheel-color-picker';
+import { AdMobBanner, AdMobRewarded } from 'expo-ads-admob';
 
 // --- Importaciones de Firebase (¡con más funciones!) ---
 import {
@@ -557,7 +558,7 @@ export default function TabHomeScreen() {
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 4 }}>
           {canvases.map((canvas, idx) => {
             const isSelected = selectedCanvas === canvas.id;
-            const isFirst = idx === 0;
+            const isDefault = !!canvas.isDefault;
             return (
               <View key={canvas.id} style={{ flexDirection: 'row', alignItems: 'center', marginRight: 6 }}>
                 <TouchableOpacity
@@ -587,11 +588,15 @@ export default function TabHomeScreen() {
                     marginRight: 6,
                     flexShrink: 1,
                   }}>{canvas.name}</Text>
-                  {/* Botón borrar pizarra, deshabilitado si es la primera */}
+                  {/* Icono bloqueado si es la pizarra predeterminada */}
+                  {isDefault && (
+                    <MaterialIcons name="lock" size={18} color="#AAA" style={{ marginLeft: 2 }} />
+                  )}
+                  {/* Botón borrar pizarra, deshabilitado si es la predeterminada */}
                   <TouchableOpacity
-                    onPress={() => !isFirst && handleDeleteCanvas(canvas.id)}
-                    style={{ marginLeft: 2, padding: 2, opacity: isFirst ? 0.3 : 1 }}
-                    disabled={isFirst}
+                    onPress={() => !isDefault && handleDeleteCanvas(canvas.id)}
+                    style={{ marginLeft: 2, padding: 2, opacity: isDefault ? 0.3 : 1 }}
+                    disabled={isDefault}
                   >
                     <MaterialIcons name="delete" size={18} color={isSelected ? '#FF3B30' : '#AAA'} />
                   </TouchableOpacity>
@@ -756,6 +761,16 @@ export default function TabHomeScreen() {
         </TouchableOpacity>
       </View>
 
+      {/* Banner de AdMob */}
+      {/*
+      <AdMobBanner
+        bannerSize="smartBannerPortrait"
+        adUnitID="ca-app-pub-6887015448861752/4339909727"
+        servePersonalizedAds={true}
+        onDidFailToReceiveAdWithError={(error: string) => console.log('Error AdMob:', error)}
+        style={{ marginTop: 8 }}
+      />
+      */}
     </SafeAreaView>
   );
 }

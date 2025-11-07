@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { auth, db } from '../firebaseConfig';
+// import { AdMobBanner } from 'expo-ads-admob';
 
 export default function ModalScreen() {
   // Estado para miembros de la sala
@@ -31,31 +32,21 @@ export default function ModalScreen() {
     if (user) {
       setUserName(user.displayName || 'Mi nombre');
       const roomsRef = collection(db, 'rooms');
-      const q = query(roomsRef, where('members', 'array-contains', user.uid));
-      getDocs(q).then(querySnapshot => {
-        if (!querySnapshot.empty) {
-          const roomDoc = querySnapshot.docs[0];
+      getDocs(roomsRef).then(querySnapshot => {
+        const userRooms = querySnapshot.docs.filter(doc => {
+          const data = doc.data();
+          return Array.isArray(data.members) && data.members.some(m => m.uid === user.uid);
+        });
+        if (userRooms.length > 0) {
+          const roomDoc = userRooms[0];
           setRoomID(roomDoc.id);
           const data = roomDoc.data();
-          if (data && Array.isArray(data.members)) {
-            // Buscar nombres de los miembros
-            Promise.all(
-              data.members.map(async (uid: string) => {
-                // Buscar usuario en Firebase Auth
-                try {
-                  const res = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=TU_API_KEY`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ localId: [uid] })
-                  });
-                  const json = await res.json();
-                  const name = json.users?.[0]?.displayName || uid;
-                  return { uid, name };
-                } catch {
-                  return { uid, name: uid };
-                }
-              })
-            ).then(setRoomMembers);
+          if (data && Array.isArray(data.members) && typeof data.members[0] === 'object') {
+            setRoomMembers(data.members);
+          } else if (data && Array.isArray(data.members)) {
+            setRoomMembers(data.members.map((uid: string) => ({ uid, name: uid })));
+          } else {
+            setRoomMembers([]);
           }
         }
       });
@@ -67,7 +58,6 @@ export default function ModalScreen() {
     if (!user || userName.trim() === '') return;
     updateProfile(user, { displayName: userName.trim() })
       .then(async () => {
-        // Actualiza el nombre en el array de miembros de la sala en Firestore
         if (roomID) {
           const roomRef = collection(db, 'rooms');
           const roomDocRef = doc(roomRef, roomID);
@@ -76,6 +66,7 @@ export default function ModalScreen() {
           roomSnap.forEach(roomDoc => {
             if (roomDoc.id === roomID) {
               const data = roomDoc.data();
+              // Validación: data y data.members pueden ser undefined
               if (data && Array.isArray(data.members)) {
                 members = data.members.map((m: any) =>
                   m.uid === user.uid ? { ...m, name: userName.trim() } : m
@@ -157,13 +148,7 @@ export default function ModalScreen() {
   return (
     <SafeAreaView style={styles.container} edges={['bottom', 'left', 'right']}>
       {/* Header (sin cambios) */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Ionicons name="chevron-back" size={28} color="#000" />
-        </TouchableOpacity>
-        <Text style={styles.title}>Ajustes</Text>
-        <View style={{ width: 28 }} /> 
-      </View>
+
 
       <ScrollView style={styles.scrollContainer}>
         {/* Input nombre (sin cambios) */}
@@ -179,7 +164,13 @@ export default function ModalScreen() {
         <SettingButton
           icon="key-outline"
           name={roomID ? `Room-id: ${roomID.substring(0, 10)}...` : 'Sin sala'}
-          onPress={() => {}}
+          onPress={() => {
+            if (roomID) {
+              Alert.alert('ID de la sala', roomID);
+            } else {
+              Alert.alert('Sin sala', 'No tienes ninguna sala activa.');
+            }
+          }}
         />
         <SettingButton
           icon="people-outline"
@@ -214,11 +205,6 @@ export default function ModalScreen() {
           onPress={() => alert('Próximamente...')}
         />
         <SettingButton
-          icon="refresh-outline"
-          name="Reiniciar cuenta"
-          onPress={handleResetAccount}
-        />
-        <SettingButton
           iconSet="FontAwesome5"
           icon="tiktok"
           name="TikTok"
@@ -242,9 +228,19 @@ export default function ModalScreen() {
             <Text style={styles.adRemoveText}>Quitar anuncios</Text>
           </TouchableOpacity>
         </View>
-        <View style={styles.adBanner}>
-          <Text style={styles.adText}>Anuncio (ej. Temu) iría aquí</Text>
-        </View>
+        {/* Banner de AdMob desactivado temporalmente */}
+        {false && (
+          <View style={styles.adBanner}>
+            {/*
+            <AdMobBanner
+              bannerSize="smartBannerPortrait"
+              adUnitID="ca-app-pub-6887015448861752/8697015180"
+              servePersonalizedAds={true}
+              onDidFailToReceiveAdWithError={error => console.log('Error AdMob:', error)}
+            />
+            */}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
