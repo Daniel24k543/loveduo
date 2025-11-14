@@ -75,8 +75,8 @@ export default function LoginScreen() {
       const userCredential = await createUserWithEmailAndPassword(auth, e, p);
       const user = userCredential.user;
       await updateUserProfileInFirestore(user);
-  Alert.alert('Registrado', 'Te has registrado correctamente.');
-      router.replace('/(tabs)');
+      Alert.alert('Registrado', 'Te has registrado correctamente.');
+      router.replace('/home');
     } catch (err) {
       // Log técnico para debugging
       console.error('Error al registrar:', err);
@@ -103,8 +103,8 @@ export default function LoginScreen() {
       const userCredential = await signInWithEmailAndPassword(auth, e, p);
       const user = userCredential.user;
       await updateUserProfileInFirestore(user);
-  Alert.alert('Acceso', 'Has iniciado sesión correctamente.');
-      router.replace('/(tabs)');
+      Alert.alert('Acceso', 'Has iniciado sesión correctamente.');
+      router.replace('/home');
     } catch (err) {
       // Log técnico para debugging
       console.error('Error al acceder:', err);

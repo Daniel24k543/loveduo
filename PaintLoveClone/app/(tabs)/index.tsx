@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Widget from '../../components/widget';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import * as ImagePicker from 'expo-image-picker';
 import { findNodeHandle, InteractionManager, UIManager } from 'react-native';
@@ -53,6 +54,13 @@ export default function TabHomeScreen() {
   // LOG para ver el roomID recibido
   useEffect(() => {
     console.log('Pantalla de pizarras - roomID recibido:', roomID);
+    // Si no hay roomID, limpiar AsyncStorage y redirigir a home
+    if (!roomID) {
+      AsyncStorage.removeItem('@duolove_roomID').then(() => {
+        console.log('AsyncStorage limpiado - redirigiendo a /home');
+        router.replace('/home');
+      }).catch(err => console.error('Error limpiando AsyncStorage:', err));
+    }
   }, [roomID]);
   // Estado para mostrar el modal de colores
   const [showColorModal, setShowColorModal] = useState(false);

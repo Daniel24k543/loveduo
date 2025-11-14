@@ -38,10 +38,13 @@ export default function RootLayout() {
         {/* 2. Añadimos la pantalla de Login */}
         <Stack.Screen name="login" options={{ headerShown: false }} />
 
-        {/* 3. La app principal (el lienzo) */}
+        {/* 3. Añadimos la pantalla de Home (Landing) */}
+        <Stack.Screen name="home" options={{ headerShown: false }} />
+
+        {/* 4. La app principal (el lienzo) */}
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         
-        {/* 4. Los modales (Ajustes y Pareja) */}
+        {/* 5. Los modales (Ajustes y Pareja) */}
         <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Ajustes' }} />
         <Stack.Screen name="pareja" options={{ presentation: 'modal', headerShown: false }} />
       </Stack>

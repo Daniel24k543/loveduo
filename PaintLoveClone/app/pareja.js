@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import {
@@ -172,6 +173,10 @@ export default function ParejaModal() {
   setRoomID(code);
   setShowCreateForm(false);
   setNewRoomName('Mi Sala');
+      
+      // Guardar roomID en AsyncStorage
+      await AsyncStorage.setItem('@duolove_roomID', code);
+      
       Alert.alert('¡Sala creada!', `Comparte este código con tu pareja: ${code}`);
       // Navegamos automáticamente a la pantalla de la pizarra, pasando el roomID
       router.replace({ pathname: '/(tabs)', params: { roomID: code } });
@@ -213,6 +218,10 @@ export default function ParejaModal() {
       }
       await updateDoc(roomRef, { members });
       setRoomID(joinInputCode.trim());
+      
+      // Guardar roomID en AsyncStorage
+      await AsyncStorage.setItem('@duolove_roomID', joinInputCode.trim());
+      
       Alert.alert("¡Éxito!", "Te has unido a la sala.");
       router.replace({ pathname: '/(tabs)', params: { roomID: joinInputCode.trim() } });
     } catch (error) {
@@ -356,10 +365,15 @@ export default function ParejaModal() {
         const newMembers = members.filter(m => m.uid !== user.uid);
         await updateDoc(roomRef, { members: newMembers });
       }
+      
+      // Limpiar AsyncStorage
+      await AsyncStorage.removeItem('@duolove_roomID');
+      
       setRoomID(null);
       Alert.alert('Has salido de la sala');
   // No navegamos, solo limpiamos el estado para mostrar la pantalla de crear/unirse
     } catch (_error) {
+      console.error('Error al salir de la sala:', _error);
       Alert.alert('Error', 'No se pudo salir de la sala.');
     }
   };
