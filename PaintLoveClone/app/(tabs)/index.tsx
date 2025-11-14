@@ -1,45 +1,41 @@
 import { FontAwesome, Ionicons, MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
-import { TextInput, Keyboard, Animated, PanResponder, TouchableWithoutFeedback, ScrollView } from 'react-native';
-import { router } from 'expo-router';
-import React, { useEffect, useState } from 'react';
-import { useLocalSearchParams } from 'expo-router';
 import Slider from '@react-native-community/slider';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useState } from 'react';
 import {
-  Alert,
-  ImageBackground,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View
+  Alert, Animated, Image,
+  ImageBackground, Keyboard, PanResponder, ScrollView, StyleSheet,
+  Text, TextInput, TouchableOpacity, TouchableWithoutFeedback, View, NativeModules
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Widget from '../../components/widget';
 
 import * as ImagePicker from 'expo-image-picker';
+import { findNodeHandle, InteractionManager, UIManager } from 'react-native';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { Path, Svg } from 'react-native-svg';
+import ViewShot, { captureRef } from 'react-native-view-shot';
 import WheelColorPicker from 'react-native-wheel-color-picker';
-import { AdMobBanner, AdMobRewarded } from 'expo-ads-admob';
 
 // --- Importaciones de Firebase (¡con más funciones!) ---
 import {
-  addDoc,
-  collection, // <--- ¡NUEVO! Para buscar el último trazo
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-  writeBatch,
+    addDoc,
+    collection, // <--- ¡NUEVO! Para buscar el último trazo
+    deleteDoc,
+    doc,
+    getDocs,
+    limit,
+    onSnapshot,
+    orderBy,
+    query,
+    serverTimestamp,
+    updateDoc,
+    writeBatch
 } from 'firebase/firestore';
 import {
-  getDownloadURL,
-  ref,
-  uploadBytesResumable,
+    getDownloadURL,
+    ref,
+    uploadBytesResumable,
 } from 'firebase/storage';
 import { auth, db, storage } from '../../firebaseConfig';
 
@@ -265,6 +261,10 @@ export default function TabHomeScreen() {
   const [backgroundImage, setBackgroundImage] = useState<string | undefined>(undefined); 
   const [lineWidth, setLineWidth] = useState<number>(4); // Estado para el grosor
   const user = auth.currentUser; 
+  const viewShotRef = React.useRef<any>(null);
+  const [widgetUploadTimer, setWidgetUploadTimer] = useState<number | null>(null);
+  const [captureResult, setCaptureResult] = useState<string | null>(null);
+  const [isCapturing, setIsCapturing] = useState(false);
 
   // --- Lógica de Dibujo (sin cambios) ---
   const createSvgPath = (points: PathPoint[]) => {
@@ -307,6 +307,167 @@ export default function TabHomeScreen() {
       unsubscribePaths();
     };
   }, [roomID, selectedCanvas]);
+
+  // Capturar y subir la imagen de la vista para el widget (debounced)
+  useEffect(() => {
+    if (!roomID) return;
+    // Solo actuamos cuando hay trazos o background cambió
+    if (widgetUploadTimer) {
+      clearTimeout(widgetUploadTimer as any);
+    }
+    const id = setTimeout(async () => {
+      try {
+        if (!viewShotRef.current) return;
+        // Wait until interactions/layout complete so the view has measured size
+        // InteractionManager.runAfterInteractions can be a stub that accepts a callback
+        // or a function that returns a Promise. Wrap it so both work.
+        const runAfterInteractionsAsync = () => new Promise<void>((resolve) => {
+          try {
+            const ret = InteractionManager.runAfterInteractions(() => resolve());
+            if (ret && typeof (ret as any).then === 'function') {
+              // If it returned a thenable, also resolve when it resolves
+              (ret as any).then(() => resolve());
+            }
+          } catch (e) {
+            // Fallback: resolve to avoid blocking capture
+            resolve();
+          }
+        });
+        // Enter capture mode: simplify container styles to avoid problematic composition on Android
+        try {
+          setIsCapturing(true);
+        } catch (e) {}
+        await runAfterInteractionsAsync();
+        // Small extra delay to allow final layout/animations to settle on Android devices
+        await new Promise(resolve => setTimeout(resolve, 120));
+        // Debug: inspect ref and native handle before capturing
+        console.log('viewShotRef.current =', viewShotRef.current);
+        const nativeHandle = findNodeHandle(viewShotRef.current);
+        console.log('findNodeHandle(viewShotRef.current) =', nativeHandle);
+        if (nativeHandle) {
+          try {
+            UIManager.measure(nativeHandle, (_x: number, _y: number, w: number, h: number, _px: number, _py: number) => {
+              console.log('viewShot measured size', w, h);
+            });
+          } catch (e) {
+            console.warn('UIManager.measure failed', e);
+          }
+        }
+
+        // Primary capture attempt using the ViewShot instance
+        let uri: string | undefined | null = null;
+        try {
+          uri = await viewShotRef.current.capture?.({ result: 'tmpfile', quality: 0.8, format: 'png' });
+        } catch (e) {
+          console.warn('Primary viewShot capture failed, will try fallback captureRef', e);
+        }
+        // Fallback: captureRef using the native handle if primary failed or returned falsy
+        if (!uri) {
+          try {
+            // captureRef accepts the ref object directly; prefer that over node id
+            uri = await captureRef(viewShotRef.current, { result: 'tmpfile', quality: 0.8, format: 'png' });
+          } catch (e) {
+            console.warn('Fallback captureRef also failed', e);
+          }
+        }
+        // Additional fallback: try capturing by native handle (numeric id) in case the ref object
+        // isn't the exact native node the module expects on some devices/versions.
+        if (!uri && nativeHandle) {
+          try {
+            uri = await captureRef(nativeHandle, { result: 'tmpfile', quality: 0.8, format: 'png' });
+            console.log('captureRef with nativeHandle succeeded:', uri);
+          } catch (e) {
+            console.warn('captureRef with nativeHandle failed', e);
+          }
+        }
+        // leave capture mode (restore styles)
+        try {
+          setIsCapturing(false);
+        } catch (e) {}
+  if (!uri) return;
+  // subir a Firebase Storage
+  const resp = await fetch(uri);
+  const blob = await resp.blob();
+
+  // Normalize path to avoid leading/trailing or duplicate slashes
+  const normalizePath = (p: string) => p.replace(/\\/g, '/').replace(/(^\/+)|(\/+$$)/g, '').replace(/\/+/g, '/');
+  const widgetPath = `rooms/${roomID}/widget.png`;
+  const safePath = normalizePath(widgetPath);
+  console.log('Uploading widget image to storage path:', safePath);
+  const storageRef = ref(storage, safePath);
+  const uploadTask = uploadBytesResumable(storageRef, blob);
+          uploadTask.then(async (snapshot) => {
+          try {
+            const downloadURL = await getDownloadURL(snapshot.ref);
+            // Guardamos la URL pública de la imagen para que el widget nativo pueda leerla
+            const roomRef = doc(db, 'rooms', roomID);
+            await updateDoc(roomRef, {
+              widgetUrl: downloadURL,
+              widgetUpdatedAt: serverTimestamp()
+            });
+            console.log('Widget image uploaded for room', roomID, downloadURL);
+            // Also persist URL into Android SharedPreferences so the native AppWidgetProvider
+            // can immediately read the public download URL without reconstructing paths.
+            try {
+              // SharedPrefsModule is implemented natively (Kotlin) and registered in MainApplication.
+              // Use a defensive access in case the native module isn't available in this build.
+              (NativeModules as any)?.SharedPrefsModule?.setWidgetUrl?.(roomID, downloadURL);
+              console.log('SharedPrefsModule.setWidgetUrl called for', roomID);
+            } catch (e) {
+              console.warn('Failed to call SharedPrefsModule.setWidgetUrl', e);
+            }
+          } catch (err) {
+            console.warn('Failed getting downloadURL for widget image', err);
+          }
+        }).catch(err => console.warn('Upload widget image failed', err));
+      } catch (err) {
+        console.warn('Failed capturing widget image:', err);
+      }
+    }, 1200); // debounce 1.2s
+    setWidgetUploadTimer(id as unknown as number);
+    return () => { clearTimeout(id as any); };
+  }, [paths, backgroundImage]);
+
+  // Manual debug capture (trigger from UI) — intenta distintos métodos y guarda el resultado
+  const testCapture = async () => {
+    try {
+      // reuse the robust runAfterInteractions wrapper from above
+      const runAfterInteractionsAsync = () => new Promise<void>((resolve) => {
+        try {
+          const ret = InteractionManager.runAfterInteractions(() => resolve());
+          if (ret && typeof (ret as any).then === 'function') (ret as any).then(() => resolve());
+        } catch (e) { resolve(); }
+      });
+      await runAfterInteractionsAsync();
+
+      console.log('[testCapture] viewShotRef.current =', viewShotRef.current);
+      let uri: string | null = null;
+      try {
+        uri = await viewShotRef.current.capture?.({ result: 'tmpfile', quality: 0.8, format: 'png' });
+        console.log('[testCapture] primary capture uri:', uri);
+      } catch (e) {
+        console.warn('[testCapture] primary capture failed', e);
+      }
+      if (!uri) {
+        try {
+          const base64 = await captureRef(viewShotRef.current, { result: 'base64', quality: 0.8, format: 'png' });
+          console.log('[testCapture] captureRef base64 length:', base64?.length);
+          if (base64) {
+            const dataUri = `data:image/png;base64,${base64}`;
+            setCaptureResult(dataUri);
+            return;
+          }
+        } catch (e) {
+          console.warn('[testCapture] captureRef base64 failed', e);
+        }
+      }
+      if (uri) setCaptureResult(uri);
+      else Alert.alert('Captura', 'No se pudo capturar la vista. Revisa los logs.');
+    } catch (err) {
+      console.warn('[testCapture] unexpected error', err);
+      Alert.alert('Error', String(err));
+    }
+  };
 
 
   // --- Lógica de Dibujo (sin cambios) ---
@@ -425,10 +586,44 @@ export default function TabHomeScreen() {
           <Ionicons name="add" size={20} color="white" />
           <Text style={styles.createRoomText}>Crear sala</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => router.push('/modal')}>
-          <Ionicons name="settings-outline" size={24} color="#333" />
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          {/* Widget preview in-app */}
+          <Widget roomID={roomID} />
+          {/* Debug: botón para probar captura manual */}
+          {__DEV__ && (
+            <TouchableOpacity onPress={testCapture} style={{ marginLeft: 8, padding: 6, backgroundColor: '#EEE', borderRadius: 8 }}>
+              <Text style={{ fontSize: 12, color: '#333' }}>Probar captura</Text>
+            </TouchableOpacity>
+          )}
+            {/* Debug: botón para forzar URL de prueba al widget (no en producción) */}
+            {__DEV__ && roomID && (
+              <TouchableOpacity
+                onPress={async () => {
+                  try {
+                    const sample = 'https://via.placeholder.com/600x400.png?text=Duo+Love+Test';
+                    (NativeModules as any)?.SharedPrefsModule?.setWidgetUrl?.(roomID, sample);
+                    console.log('Wrote sample widget URL to SharedPrefs for', roomID, sample);
+                  } catch (e) {
+                    console.warn('Failed to write sample widget URL', e);
+                  }
+                }}
+                style={{ marginLeft: 8, padding: 6, backgroundColor: '#DDE', borderRadius: 8 }}
+              >
+                <Text style={{ fontSize: 12, color: '#333' }}>Forzar widget</Text>
+              </TouchableOpacity>
+            )}
+          <TouchableOpacity onPress={() => router.push('/modal')}>
+            <Ionicons name="settings-outline" size={24} color="#333" />
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {/* Mostrar resultado de captura de debug si está disponible */}
+      {captureResult && (
+        <View style={{ position: 'absolute', top: 80, right: 16, width: 140, height: 200, borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: '#DDD' }}>
+          <Image source={{ uri: captureResult }} style={{ width: '100%', height: '100%' }} resizeMode="contain" />
+        </View>
+      )}
 
       {/* 3. BARRA DE HERRAMIENTAS UNIFICADA */}
       <View style={styles.toolbar}>
@@ -631,17 +826,19 @@ export default function TabHomeScreen() {
 
       {/* 4. LIENZO */}
       <TouchableWithoutFeedback onPress={handleCanvasPress}>
-        <View style={styles.canvasContainer}>
+        {/* Wrapper View with collapsable={false} to avoid RN optimizations that break capture on some Android devices */}
+        <View collapsable={false}>
+          <ViewShot ref={viewShotRef} options={{ format: 'png', quality: 0.8 }} style={styles.canvasContainer}>
           <ImageBackground 
             source={backgroundImage ? { uri: backgroundImage } : undefined}
             style={styles.imageBackground}
             resizeMode="cover"
           >
-            <PanGestureHandler
+              <PanGestureHandler
               onGestureEvent={onGestureEvent}
               onHandlerStateChange={onHandlerStateChange}
             >
-              <View style={styles.svgContainer}> 
+              <View style={styles.svgContainer} collapsable={false}> 
                 <Svg width="100%" height="100%">
                   {/* Dibuja todos los trazos de la base de datos */}
                   {paths.map((p, index) => (
@@ -708,6 +905,7 @@ export default function TabHomeScreen() {
               </View>
             </PanGestureHandler>
           </ImageBackground>
+          </ViewShot>
         </View>
       </TouchableWithoutFeedback>
 
@@ -891,6 +1089,13 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.12,
     shadowRadius: 8,
+  },
+  // Styles applied only while capturing to avoid Android composition issues
+  canvasContainerCapture: {
+    borderRadius: 0,
+    overflow: 'visible',
+    elevation: 0,
+    shadowOpacity: 0,
   },
   imageBackground: {
     flex: 1,

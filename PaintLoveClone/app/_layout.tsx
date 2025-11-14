@@ -1,6 +1,29 @@
 // ¡Esta línea se queda! Debe estar primero.
 import 'react-native-gesture-handler';
 
+import Constants from 'expo-constants';
+
+let Notifications = null;
+// Evita cargar expo-notifications en Expo Go (provoca errores de push removidos en SDK 53+)
+try {
+  if (Constants?.appOwnership !== 'expo') {
+    // Solo requiere el módulo en builds o dev client
+    // (en Expo Go, appOwnership === 'expo' y el módulo está limitado)
+    // Si falla el require se captura y se ignora.
+    // eslint-disable-next-line global-require
+    Notifications = require('expo-notifications');
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowAlert: true,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+      }),
+    });
+  }
+} catch (_e) {
+  Notifications = null;
+}
+
 import { Stack } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 

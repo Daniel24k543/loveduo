@@ -190,6 +190,34 @@ export default function ModalScreen() {
           }}
         />
 
+        {/* Nuevos botones solicitados: Ayuda, Privacidad, Acerca de */}
+        <SettingButton
+          icon="help-circle-outline"
+          name="Ayuda"
+          onPress={() => {
+            // Navega a la pantalla interna de Ayuda
+            try { router.push({ pathname: '/help' } as any); } catch (e) { handleLinkPress('https://duolove.example.com/help'); }
+          }}
+        />
+
+        <SettingButton
+          icon="shield-checkmark-outline"
+          name="Privacidad"
+          onPress={() => {
+            // Navega a la pantalla interna de Privacidad
+            try { router.push({ pathname: '/privacy' } as any); } catch (e) { handleLinkPress('https://duolove.example.com/privacy'); }
+          }}
+        />
+
+        <SettingButton
+          icon="information-circle-outline"
+          name="Acerca de"
+          onPress={() => {
+            // Navega a la pantalla interna de Acerca de
+            try { router.push({ pathname: '/about' } as any); } catch (e) { Alert.alert('Acerca de', 'DuoLove - Edición Navideña 2025\nVersión 1.0.0\n\nHecho con ❤️.'); }
+          }}
+        />
+
         
         {/* --- ¡BOTÓN ACTUALIZADO! --- */}
         <SettingButton

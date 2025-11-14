@@ -2,16 +2,14 @@ import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import {
   addDoc,
-  arrayUnion,
-  arrayRemove,
   collection,
   doc,
   getDocs,
   getDoc,
-  query,
   serverTimestamp,
   updateDoc,
-  where,
+  onSnapshot,
+  setDoc,
 } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import Slider from '@react-native-community/slider';
@@ -29,7 +27,27 @@ import {
 
 import { auth, db } from '../firebaseConfig'; // <--- Importamos Auth y DB
 // import { AdMobBanner } from 'expo-ads-admob';
+import Constants from 'expo-constants';
+let Notifications = null;
+try {
+  if (Constants?.appOwnership !== 'expo') {
+    Notifications = require('expo-notifications');
+  }
+} catch (_e) {
+  Notifications = null;
+}
 
+// Scáner: lo cargaremos dinámicamente cuando el usuario pida abrirlo.
+// Esto evita que la variable se quede null si el módulo se instaló después de
+// que el bundle inicial se generó.
+
+// QR generator (defensivo). Si no está instalado, seguimos sin romper la app
+let QRCodeSVG;
+try {
+  QRCodeSVG = require('react-native-qrcode-svg').default;
+} catch (_e) {
+  QRCodeSVG = null;
+}
 export default function ParejaModal() {
   const [isLoading, setIsLoading] = useState(true);
   const [roomID, setRoomID] = useState(null); // ID de la sala del usuario
@@ -37,6 +55,8 @@ export default function ParejaModal() {
   const [userName, setUserName] = useState('Tu pareja'); // Nombre del usuario
   const [pencilThickness, setPencilThickness] = useState(3); // Grosor del lápiz
   const [showThicknessBar, setShowThicknessBar] = useState(false); // Mostrar barra de grosor
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newRoomName, setNewRoomName] = useState('Mi Sala');
   
   const user = auth.currentUser; // Obtenemos el usuario actual
 
@@ -65,30 +85,99 @@ export default function ParejaModal() {
     });
   }, [user]);
 
+  // 1.b Listener en tiempo real: cuando estamos en una sala, escuchamos cambios
+  useEffect(() => {
+    if (!roomID) return;
+    const roomRef = doc(db, 'rooms', roomID);
+    // Suscripción en tiempo real
+    const unsub = onSnapshot(roomRef, (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (!data) return;
+      const members = Array.isArray(data.members) ? data.members : [];
+      // Si alguien nuevo se une, mostramos una notificación simple
+      // Guardamos en window (o outer) el conteo previo en una ref simple
+      if (typeof global.__lastMemberCount === 'undefined') global.__lastMemberCount = {};
+      const prev = global.__lastMemberCount[roomID] || 0;
+      if (members.length > prev) {
+        // Encontramos los nuevos miembros (por uid)
+        const newMembers = members.slice(prev);
+        const who = newMembers.map(m => m.name || m.uid).join(', ');
+        Alert.alert('Conexión', `${who} se ha conectado a la sala.`);
+        // Si expo-notifications está disponible, programamos una notificación local
+        try {
+          if (Notifications) {
+            Notifications.scheduleNotificationAsync({
+              content: {
+                title: 'Pareja conectada',
+                body: `${who} se ha unido a la sala.`,
+              },
+              trigger: null,
+            });
+          }
+        } catch (_err) {
+          // no bloquear si falla
+        }
+      }
+      global.__lastMemberCount[roomID] = members.length;
+    }, (err) => {
+      console.error('Error en listener de sala:', err);
+    });
+
+    return () => unsub();
+  }, [roomID]);
+
   // 2. Lógica para CREAR una sala
-  const handleCreateRoom = async () => {
+  const handleCreateRoom = async (roomName) => {
     setIsLoading(true);
     try {
       console.log('Creando sala en Firestore...');
-      const newRoomRef = await addDoc(collection(db, 'rooms'), {
+      // Generamos un código corto único para la sala (8 caracteres A-Z0-9)
+      const generateRoomCode = (len = 8) => {
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        let out = '';
+        for (let i = 0; i < len; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+        return out;
+      };
+
+      // Intentamos obtener un código único (evitamos colisiones consultando existencias por doc id)
+      let code;
+      const maxAttempts = 8;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const candidate = generateRoomCode(8);
+        const existing = await getDoc(doc(db, 'rooms', candidate));
+        if (!existing.exists()) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) throw new Error('No se pudo generar un código único para la sala. Intenta de nuevo.');
+
+      // Creamos el documento con ID = código (setDoc) para que sea fácil de compartir/unir
+      await setDoc(doc(db, 'rooms', code), {
+        code,
+        name: roomName || 'Mi Sala',
         members: [{ uid: user.uid, name: user.displayName || 'Tu pareja' }],
         createdAt: serverTimestamp(),
       });
-      console.log('Sala creada con ID:', newRoomRef.id);
+
       // Creamos la pizarra predeterminada en la subcolección 'canvases'
-      const canvasRef = await addDoc(collection(db, 'rooms', newRoomRef.id, 'canvases'), {
+      await addDoc(collection(db, 'rooms', code, 'canvases'), {
         name: 'Pizarra 1',
         createdAt: serverTimestamp(),
         isDefault: true,
       });
-      console.log('Pizarra predeterminada creada con ID:', canvasRef.id);
-      setRoomID(newRoomRef.id);
-      Alert.alert("¡Sala creada!", `Comparte este código con tu pareja: ${newRoomRef.id}`);
+
+  console.log('Sala creada con código:', code);
+  setRoomID(code);
+  setShowCreateForm(false);
+  setNewRoomName('Mi Sala');
+      Alert.alert('¡Sala creada!', `Comparte este código con tu pareja: ${code}`);
       // Navegamos automáticamente a la pantalla de la pizarra, pasando el roomID
-  router.replace({ pathname: '/(tabs)', params: { roomID: newRoomRef.id } });
+      router.replace({ pathname: '/(tabs)', params: { roomID: code } });
     } catch (error) {
-      console.error("Error al crear la sala o la pizarra:", error);
-      Alert.alert("Error", "No se pudo crear la sala o la pizarra.");
+      console.error('Error al crear la sala o la pizarra:', error);
+      Alert.alert('Error', 'No se pudo crear la sala o la pizarra.');
     }
     setIsLoading(false);
   };
@@ -133,6 +222,17 @@ export default function ParejaModal() {
     setIsLoading(false);
   };
 
+  // Abrir escáner QR: en Expo Go algunos módulos nativos no están disponibles.
+  // Evitamos hacer require del paquete aquí porque en Expo Go buscar el módulo
+  // nativo causa el error "Cannot find native module 'ExpoBarCodeScanner'".
+  // En su lugar mostramos instrucciones para crear un dev client o usar otro método.
+  const openScanner = async () => {
+    Alert.alert(
+      'Escáner no soportado en Expo Go',
+      'Para usar el escáner nativo debes ejecutar la app con un development build (dev client) o una build nativa.\n\nOpciones:\n• Usar `npx expo run:android` (requiere Android SDK)\n• Crear un dev client con EAS: `eas build --profile development --platform android` y luego instalarlo\n\nSi quieres, puedo ayudarte a generar un dev client. ¿Quieres que prepare los pasos?'
+    );
+  };
+
   // 4. Lógica para COMPARTIR (la que pediste)
   const handleShareRoom = async () => {
     const shareableLink = `https://duolove.app/join/${roomID}`; // (Usamos un dominio de ejemplo)
@@ -158,6 +258,11 @@ export default function ParejaModal() {
       </SafeAreaView>
     );
   }
+
+  // Nota: la funcionalidad de escáner usa un alert/fallback en Expo Go
+  // porque algunos módulos nativos como `expo-barcode-scanner` no están
+  // disponibles en Expo Go. El botón "Escanear código QR" abre
+  // `openScanner()` que explica cómo usar un dev client o build nativa.
 
   // Si el usuario NO está en una sala, mostramos opciones para crear/unirse
   if (!roomID) {
@@ -203,11 +308,36 @@ export default function ParejaModal() {
           <Text style={styles.buttonText}>Únete</Text>
         </TouchableOpacity>
 
-        <Text style={styles.orText}>o</Text>
-
-        <TouchableOpacity style={styles.buttonSecondary} onPress={handleCreateRoom}>
-          <Text style={styles.buttonSecondaryText}>Crea una sala nueva</Text>
+        <TouchableOpacity style={styles.scannerButton} onPress={openScanner}>
+          <Text style={styles.scannerButtonText}>Escanear código QR</Text>
         </TouchableOpacity>
+
+          <Text style={styles.orText}>o</Text>
+
+          {/* Mostrar formulario de creación sólo cuando se solicita */}
+          {!showCreateForm ? (
+            <TouchableOpacity style={styles.buttonSecondary} onPress={() => setShowCreateForm(true)}>
+              <Text style={styles.buttonSecondaryText}>Crea una sala nueva</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: '100%' }}>
+              <Text style={styles.label}>Nombre de la sala</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Nombre de la sala"
+                value={newRoomName}
+                onChangeText={setNewRoomName}
+              />
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <TouchableOpacity style={[styles.buttonSecondary, { flex: 1, marginRight: 8 }]} onPress={() => setShowCreateForm(false)}>
+                  <Text style={styles.buttonSecondaryText}>Cancelar</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.button, { flex: 1, marginLeft: 8 }]} onPress={() => handleCreateRoom(newRoomName)} disabled={isLoading}>
+                  <Text style={styles.buttonText}>{isLoading ? 'Creando...' : 'Crear Sala'}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
       </SafeAreaView>
     );
   }
@@ -218,11 +348,16 @@ export default function ParejaModal() {
     if (!roomID || !user) return;
     try {
       const roomRef = doc(db, 'rooms', roomID);
-      await updateDoc(roomRef, {
-        members: arrayRemove(user.uid)
-      });
-  setRoomID(null);
-  Alert.alert('Has salido de la sala');
+      // Leemos la sala y filtramos members por uid para remover robustamente
+      const roomSnap = await getDoc(roomRef);
+      if (roomSnap.exists()) {
+        const data = roomSnap.data();
+        const members = Array.isArray(data.members) ? data.members : [];
+        const newMembers = members.filter(m => m.uid !== user.uid);
+        await updateDoc(roomRef, { members: newMembers });
+      }
+      setRoomID(null);
+      Alert.alert('Has salido de la sala');
   // No navegamos, solo limpiamos el estado para mostrar la pantalla de crear/unirse
     } catch (_error) {
       Alert.alert('Error', 'No se pudo salir de la sala.');
@@ -261,6 +396,18 @@ export default function ParejaModal() {
       <Text style={styles.label}>Tu código de sala:</Text>
       <Text style={styles.code}>{roomID}</Text>
 
+      {/* QR visual para que otro dispositivo lo escanee */}
+      {QRCodeSVG ? (
+        <View style={styles.qrContainer}>
+          <QRCodeSVG
+            value={`https://duolove.app/join/${roomID}`}
+            size={200}
+          />
+        </View>
+      ) : (
+        <Text style={{ color: '#999', marginTop: 12 }}>Instala `react-native-qrcode-svg` para ver el QR aquí.</Text>
+      )}
+
       <Text style={styles.label}>Comparte tu enlace</Text>
       <View style={styles.linkContainer}>
         <TextInput
@@ -268,13 +415,18 @@ export default function ParejaModal() {
           value={`duolove.app/join/${roomID}`}
           editable={false} // Hacemos que no se pueda editar
         />
-        <TouchableOpacity style={styles.sendButton} onPress={handleShareRoom}>
+        <TouchableOpacity style={styles.sendButton} onPress={handleShareRoom} disabled={isLoading}>
           <FontAwesome name="send" size={20} color="white" />
         </TouchableOpacity>
       </View>
 
+      {/* Botón para abrir el escáner también desde la vista de sala (por si quieres escanear otro código) */}
+      <TouchableOpacity style={styles.scannerButton} onPress={openScanner}>
+        <Text style={styles.scannerButtonText}>Escanear código QR</Text>
+      </TouchableOpacity>
+
       {/* Botón para salir de la sala */}
-      <TouchableOpacity style={[styles.button, { backgroundColor: '#888' }]} onPress={handleLeaveRoom}>
+      <TouchableOpacity style={[styles.button, { backgroundColor: '#888' }, isLoading && styles.buttonDisabled]} onPress={handleLeaveRoom} disabled={isLoading}>
         <Text style={styles.buttonText}>Salir de la sala</Text>
       </TouchableOpacity>
 
@@ -288,8 +440,8 @@ export default function ParejaModal() {
         onChangeText={setJoinInputCode}
         autoCapitalize="none"
       />
-      <TouchableOpacity style={styles.button} onPress={handleJoinRoom}>
-        <Text style={styles.buttonText}>Unirse</Text>
+      <TouchableOpacity style={[styles.button, isLoading && styles.buttonDisabled]} onPress={handleJoinRoom} disabled={isLoading}>
+        <Text style={styles.buttonText}>{isLoading ? 'Procesando...' : 'Unirse'}</Text>
       </TouchableOpacity>
 
       {/* Banner de AdMob al final (desactivado temporalmente) */}
@@ -405,6 +557,30 @@ const styles = StyleSheet.create({
     color: '#333',
     fontSize: 18,
     fontWeight: 'bold',
+  },
+  scannerButton: {
+    width: '100%',
+    backgroundColor: '#6C5CE7',
+    padding: 14,
+    borderRadius: 18,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  scannerButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  qrContainer: {
+    marginTop: 16,
+    marginBottom: 8,
+    backgroundColor: '#fff',
+    padding: 12,
+    borderRadius: 12,
+    elevation: 4,
+  },
+  buttonDisabled: {
+    opacity: 0.6,
   },
   pencilIcon: {
     position: 'absolute',

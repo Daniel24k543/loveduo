@@ -1,28 +1,33 @@
-import { FontAwesome, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useAuthRequest } from 'expo-auth-session/providers/google';
-import { Link, router } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
-import { useEffect } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View, ImageBackground } from 'react-native';
+// sin iconos en esta pantalla
+import { router } from 'expo-router';
+import { useState } from 'react';
+import { Alert, StyleSheet, Text, TouchableOpacity, View, ImageBackground, TextInput, KeyboardAvoidingView, Platform } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 // --- ¡NUEVAS IMPORTACIONES! ---
-import { GoogleAuthProvider, signInAnonymously, signInWithCredential } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore'; // <--- ¡NUEVO! Para guardar el usuario
+// no usamos credenciales de Google aquí
+import { doc, setDoc, updateDoc } from 'firebase/firestore'; // <--- Para guardar el usuario y token
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { auth, db } from '../firebaseConfig'; // <--- ¡Importamos 'db'!
+// Nota: expo-notifications debe ser instalado: `expo install expo-notifications`
+import Constants from 'expo-constants';
+let Notifications = null;
+  try {
+    if (Constants?.appOwnership !== 'expo') {
+      Notifications = require('expo-notifications');
+    }
+  } catch (_e) {
+    Notifications = null;
+  }
 
-WebBrowser.maybeCompleteAuthSession();
 
 export default function LoginScreen() {
 
-  // ID de Google (aún necesita el ID auto-generado de Firebase para funcionar)
-  const WEB_CLIENT_ID = "1071750977993-0r4a9id06uvdthagf0sadsq3u35v2on5.apps.googleusercontent.com"; 
-
-  const [request, response, promptAsync] = useAuthRequest({
-    webClientId: WEB_CLIENT_ID,
-    androidClientId: WEB_CLIENT_ID,
-    iosClientId: WEB_CLIENT_ID,
-  });
+  // no usamos modal: mostramos login/registro en la misma pantalla
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isRegistering, setIsRegistering] = useState(false);
 
   // Función para guardar datos del usuario en Firestore
   const updateUserProfileInFirestore = async (user) => {
@@ -32,69 +37,109 @@ export default function LoginScreen() {
       email: user.email || '',
       uid: user.uid,
     }, { merge: true }); // 'merge: true' evita sobrescribir datos
-  };
-
-  // useEffect para Google
-  useEffect(() => {
-    if (response?.type === 'success') {
-      const { authentication } = response;
-      if (authentication && authentication.idToken) { 
-        const { idToken } = authentication;
-        const credential = GoogleAuthProvider.credential(idToken); 
-        signInWithCredential(auth, credential) 
-          .then(async (userCredential) => { // <--- Convertido en 'async'
-            const user = userCredential.user;
-            
-            // --- ¡NUEVO! Guardamos el usuario en Firestore ---
-            await updateUserProfileInFirestore(user); 
-            
-            console.log("¡Firebase login exitoso!", user.email);
-            Alert.alert("¡Bienvenido de nuevo!", `Iniciaste sesión como ${user.displayName}`);
-            router.replace('/(tabs)');
-          })
-          .catch((error) => {
-            console.error("Error de Firebase Auth:", error.code, error.message);
-            Alert.alert("Error de Firebase", "Error 400: Revisa tu ID de cliente.");
-          });
-      } else {
-        Alert.alert("Error", "No se recibió el token de Google.");
+    // Intentamos registrar token de notificaciones si existe
+    try {
+      if (Notifications && auth.currentUser) {
+        const { status: existingStatus } = await Notifications.getPermissionsAsync();
+        if (existingStatus !== 'granted') {
+          const { status } = await Notifications.requestPermissionsAsync();
+          if (status !== 'granted') return;
+        }
+        const tokenData = await Notifications.getExpoPushTokenAsync();
+        const token = tokenData?.data || tokenData;
+        await updateDoc(userRef, { expoPushToken: token });
       }
-    } else if (response?.type === 'error') {
-      console.log("Error de inicio de sesión:", response.error);
-      Alert.alert("Error", "No se pudo iniciar sesión con Google.");
-    }
-  }, [response]); 
+    } catch (_e) {
+          console.warn('No se pudo registrar token de notificaciones');
+        }
+  };
 
-  // Función de Google
-  const handleGoogleSignIn = () => {
-    if (request) {
-      promptAsync();
+  // ya no hay modal
+
+  // Register with email/password
+  const handleRegisterWithEmail = async () => {
+    // Normalizar y validar
+    const e = (email || '').trim().toLowerCase();
+    const p = (password || '');
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!e || !emailRegex.test(e)) {
+      Alert.alert('Email inválido', 'Introduce una dirección de correo electrónico válida.');
+      return;
+    }
+    if (!p || p.length < 6) {
+      Alert.alert('Contraseña débil', 'La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
+    try {
+      const userCredential = await createUserWithEmailAndPassword(auth, e, p);
+      const user = userCredential.user;
+      await updateUserProfileInFirestore(user);
+  Alert.alert('Registrado', 'Te has registrado correctamente.');
+      router.replace('/(tabs)');
+    } catch (err) {
+      // Log técnico para debugging
+      console.error('Error al registrar:', err);
+      // Mensaje amigable al usuario independientemente del motivo (network, firebase, etc.)
+      Alert.alert('Datos incorrectos', 'Datos incorrectos. Revisa tus credenciales y conexión.');
     }
   };
 
-  // Función de Invitado (¡Actualizada!)
-  const handleGuestSignIn = () => {
-    signInAnonymously(auth)
-      .then(async (userCredential) => { // <--- Convertido en 'async'
-        const user = userCredential.user;
+  // Login with email/password
+  const handleLoginWithEmail = async () => {
+    // Normalizar y validar
+    const e = (email || '').trim().toLowerCase();
+    const p = (password || '');
+    if (!e) {
+      Alert.alert('Email vacío', 'Introduce tu email.');
+      return;
+    }
+    if (!p) {
+      Alert.alert('Contraseña vacía', 'Introduce tu contraseña.');
+      return;
+    }
 
-        // --- ¡NUEVO! Guardamos el usuario anónimo en Firestore ---
-        await updateUserProfileInFirestore(user); 
+    try {
+      const userCredential = await signInWithEmailAndPassword(auth, e, p);
+      const user = userCredential.user;
+      await updateUserProfileInFirestore(user);
+  Alert.alert('Acceso', 'Has iniciado sesión correctamente.');
+      router.replace('/(tabs)');
+    } catch (err) {
+      // Log técnico para debugging
+      console.error('Error al acceder:', err);
+      // Mostrar mensaje genérico al usuario para evitar mensajes técnicos de Firebase
+      Alert.alert('Datos incorrectos', 'Datos incorrectos. Revisa tus credenciales y conexión.');
+    }
+  };
 
-        console.log("¡Firebase login anónimo exitoso! UID:", user.uid);
-        Alert.alert(
-          "¡Bienvenido, Invitado!", 
-          "Tu sesión es anónima."
-        );
-        router.replace('/(tabs)');
-      })
-      .catch((error) => {
-        console.error("Error de Firebase Anónimo:", error);
-        Alert.alert("Error", "No se pudo iniciar como invitado.");
-      });
+  // Recuperar contraseña
+  const handlePasswordReset = async () => {
+    const e = (email || '').trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!e || !emailRegex.test(e)) {
+      Alert.alert('Email inválido', 'Introduce una dirección de correo válida para recuperar la contraseña.');
+      return;
+    }
+    try {
+      // sendPasswordResetEmail necesita importarse
+      await sendPasswordResetEmail(auth, e);
+      Alert.alert('Correo enviado', 'Hemos enviado un enlace para restablecer tu contraseña. Revisa tu correo.');
+    } catch (err) {
+      console.error('Error al enviar reset:', err);
+      const code = err?.code || '';
+      if (code.includes('user-not-found')) {
+        Alert.alert('Usuario no encontrado', 'No existe una cuenta con ese email.');
+      } else if (code.includes('invalid-email')) {
+        Alert.alert('Email inválido', 'Introduce una dirección de correo válida.');
+      } else {
+        Alert.alert('Error', err.message || 'No se pudo enviar el correo de recuperación.');
+      }
+    }
   };
 
   return (
+    <>
     <ImageBackground
       source={{ uri: 'https://i.pinimg.com/736x/80/f6/5a/80f65a4867f39559e764669461cd24d0.jpg' }}
       style={styles.background}
@@ -105,39 +150,63 @@ export default function LoginScreen() {
           {/* --- Parte Superior (sin cambios) --- */}
           <View style={styles.topHalf}>
             <Text style={styles.title}>Duo Love</Text>
-            
           </View>
-          {/* --- Parte Inferior (sin cambios) --- */}
-          <View style={styles.bottomHalf}>
-            <TouchableOpacity 
-              style={[styles.button, styles.googleButton]} 
-              disabled={!request}
-              onPress={handleGoogleSignIn} 
-            >
-              <FontAwesome name="google" size={20} color="#000" style={styles.icon} />
-              <Text style={[styles.buttonText, styles.googleButtonText]}>Registrarse con Google</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.button, styles.emailButton]}>
-              <MaterialCommunityIcons name="email" size={20} color="#333" style={styles.icon} />
-              <Text style={[styles.buttonText, styles.emailButtonText]}>Registrarse con Email</Text>
-            </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.button, styles.guestButton]} 
-              onPress={handleGuestSignIn}
-            >
-              <FontAwesome name="user-secret" size={20} color="#FFF" style={styles.icon} />
-              <Text style={[styles.buttonText, styles.guestButtonText]}>Entrar como invitado</Text>
-            </TouchableOpacity>
-         
-            <Text style={styles.legalText}>
-              Al continuar, aceptas nuestro
-              <Text style={styles.legalLink}> Términos de servicio</Text> y
-              <Text style={styles.legalLink}> política de privacidad</Text>
-            </Text>
-          </View>
+          {/* --- Parte Inferior: tarjeta de login --- */}
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={Platform.OS === 'ios' ? 80 : 20} style={{ flex: 1 }}>
+            <View style={styles.centered}> 
+              <View style={styles.card}>
+                <TextInput value={email} onChangeText={setEmail} style={styles.cardInput} placeholder="Email" placeholderTextColor="#999" keyboardType="email-address" autoCapitalize="none"/>
+                <TextInput value={password} onChangeText={setPassword} style={styles.cardInput} placeholder="Contraseña" placeholderTextColor="#999" secureTextEntry />
+
+                {isRegistering ? (
+                  <TouchableOpacity style={[styles.authButton, styles.register]} onPress={handleRegisterWithEmail} activeOpacity={0.85}>
+                    <MaterialIcons name="person-add" size={20} color="#fff" style={styles.iconBtn} />
+                    <Text style={styles.authButtonText}>Registrarse</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity style={[styles.authButton, styles.login]} onPress={handleLoginWithEmail} activeOpacity={0.85}>
+                    <MaterialIcons name="login" size={20} color="#fff" style={styles.iconBtn} />
+                    <Text style={styles.authButtonText}>Acceder</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity onPress={handlePasswordReset} style={styles.linkRow}>
+                  <Text style={styles.linkText}>Recuperar contraseña</Text>
+                </TouchableOpacity>
+
+                <View style={styles.bottomLinks}>
+                  {!isRegistering ? (
+                    <>
+                      <Text style={styles.hint}>¿No tienes cuenta? </Text>
+                      <TouchableOpacity onPress={() => setIsRegistering(true)}>
+                        <Text style={styles.switchText}>Regístrate</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.hint}>¿Ya tienes una cuenta? </Text>
+                      <TouchableOpacity onPress={() => setIsRegistering(false)}>
+                        <Text style={styles.switchText}>Accede</Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </View>
+
+                <Text style={styles.legalText}>
+                  Al continuar, aceptas nuestro
+                  <Text style={styles.legalLink}> Términos de servicio</Text> y
+                  <Text style={styles.legalLink}> política de privacidad</Text>
+                </Text>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </View>
-    </ImageBackground>
+  </ImageBackground>
+
+    {/* Modal de registro por email */}
+    {/* ya no hay modal */}
+    </>
   );
 }
 
@@ -156,7 +225,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.35)', // Overlay semitransparente para legibilidad
   },
   topHalf: {
-    flex: 1, 
+    flex: 0,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
@@ -171,53 +240,13 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 48,
     fontWeight: 'bold',
-    color: '#fff', // Blanco para fondo negro
+    color: '#fff',
     marginBottom: 10,
   },
   subtitle: {
     fontSize: 18,
-    color: '#e5e5e5', // Claro para fondo negro
+    color: '#e5e5e5',
     textAlign: 'center',
-  },
-  button: {
-    flexDirection: 'row', 
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 15,
-    borderRadius: 30, 
-    marginBottom: 15,
-    width: '100%',
-  },
-  icon: {
-    marginRight: 12, 
-  },
-  buttonText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  googleButton: {
-    backgroundColor: '#FFFFFF',
-  },
-  googleButtonText: {
-    color: '#000000',
-  },
-  facebookButton: {
-    backgroundColor: '#1877F2',
-  },
-  facebookButtonText: {
-    color: '#FFFFFF',
-  },
-  emailButton: {
-    backgroundColor: '#EAEAEA',
-  },
-  emailButtonText: {
-    color: '#333333',
-  },
-  guestButton: { 
-    backgroundColor: '#5A5A5A',
-  },
-  guestButtonText: { 
-    color: '#FFFFFF',
   },
   loginLinkContainer: {
     flexDirection: 'row',
@@ -233,13 +262,74 @@ const styles = StyleSheet.create({
     textDecorationLine: 'underline',
   },
   legalText: {
-    color: '#bdbdbd', // Claro para fondo negro
+    color: '#777777',
     fontSize: 12,
     textAlign: 'center',
-    marginTop: 25,
+    marginTop: 12,
+    lineHeight: 16,
   },
   legalLink: {
-    color: '#fff', // Blanco y destacado
+    color: '#C62828',
     textDecorationLine: 'underline',
+  },
+  /* Card & input styles */
+  centered: { flexGrow: 1, justifyContent: 'flex-start', alignItems: 'center', padding: 18, paddingTop: 120 },
+  card: {
+    width: '92%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 18,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 16,
+    elevation: 6,
+    marginBottom: 64,
+  },
+  
+  cardInput: {
+    backgroundColor: '#F8F8F8',
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    fontSize: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#F0E4F4',
+  },
+  linkRow: { alignSelf: 'center', marginTop: 6, marginBottom: 6 },
+  linkText: { color: '#C62828', textDecorationLine: 'underline' },
+  bottomLinks: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 8 },
+  hint: { color: '#9E9E9E' },
+  switchText: { color: '#C62828', fontWeight: 'bold' },
+  /* New auth button styles */
+  authButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    borderRadius: 14,
+    marginBottom: 15,
+    width: '100%',
+    elevation: 3, // android shadow
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+  },
+  authButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  register: {
+    backgroundColor: '#D81B60',
+  },
+  login: {
+    backgroundColor: '#C62828',
+  },
+  iconBtn: {
+    marginRight: 12,
   },
 });
